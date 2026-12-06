@@ -1,7 +1,7 @@
 #include "Cafe/OS/common/OSCommon.h"
 #include "Cafe/HW/Espresso/PPCCallback.h"
 #include "Cafe/OS/libs/h264_avc/parser/H264Parser.h"
-#include "Cafe/OS/libs/h264_avc/H264DecInternal.h"
+#include "Cafe/OS/libs/h264_avc/H264DecBackend.h"
 #include "util/highresolutiontimer/HighResolutionTimer.h"
 #include "Cafe/CafeSystem.h"
 
@@ -360,13 +360,11 @@ namespace H264
 	std::mutex sDecoderSessionsMutex;
 	std::atomic_uint32_t sCurrentSessionHandle{ 1 };
 
-	H264DecoderBackend* CreateAVCDecoder();
-
 	static H264DecoderBackend* _CreateDecoderSession(uint32& handleOut)
 	{
 		std::unique_lock _lock(sDecoderSessionsMutex);
 		handleOut = sCurrentSessionHandle.fetch_add(1);
-		H264DecoderBackend* session = CreateAVCDecoder();
+		H264DecoderBackend* session = H264DecoderBackend::create();
 		sDecoderSessions.try_emplace(handleOut, session);
 		return session;
 	}

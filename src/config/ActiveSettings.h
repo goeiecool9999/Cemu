@@ -93,6 +93,7 @@ public:
 	[[nodiscard]] static bool RenderUpsideDownEnabled();
 	[[nodiscard]] static bool WaitForGX2DrawDoneEnabled();
 	[[nodiscard]] static GraphicAPI GetGraphicsAPI();
+	[[nodiscard]] static H264Backend GetH264Backend();
 
 	// gamma
 	[[nodiscard]] static float GetTVGamma();

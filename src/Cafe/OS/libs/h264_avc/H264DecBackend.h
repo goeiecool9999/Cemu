@@ -5,6 +5,8 @@
 #include "Cafe/OS/libs/coreinit/coreinit_SysHeap.h"
 
 #include "Cafe/OS/libs/h264_avc/parser/H264Parser.h"
+#include "config/ActiveSettings.h"
+
 
 namespace H264
 {
@@ -57,6 +59,8 @@ namespace H264
 			coreinit::OSFreeToSystem(m_displayQueueEvt);
 			coreinit::OSFreeToSystem(m_flushEvt);
 		};
+
+		static H264DecoderBackend* create();
 
 		virtual void Init(bool isBufferedMode) = 0;
 
@@ -135,4 +139,4 @@ namespace H264
 		std::mutex m_frameOutputMtx;
 		std::array<DecodedSlice, 32> m_decodedSliceArray;
 	};
-}
+} // namespace H264

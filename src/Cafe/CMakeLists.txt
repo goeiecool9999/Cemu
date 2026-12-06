@@ -337,9 +337,15 @@ add_library(CemuCafe
   OS/libs/gx2/GX2_TilingAperture.cpp
   OS/libs/gx2/GX2_TilingAperture.h
   OS/libs/h264_avc/H264Dec.cpp
-  OS/libs/h264_avc/H264DecBackendAVC.cpp
+  OS/libs/h264_avc/H264DecBackend.cpp
+  OS/libs/h264_avc/H264DecBackend.h
+  OS/libs/h264_avc/H264DecBackendThreaded.cpp
+  OS/libs/h264_avc/H264DecBackendThreaded.h
+  OS/libs/h264_avc/H264DecBackendIH264.cpp
+  OS/libs/h264_avc/H264DecBackendIH264.h
+  OS/libs/h264_avc/H264DecBackendVAAPI.cpp
+  OS/libs/h264_avc/H264DecBackendVAAPI.h
   OS/libs/h264_avc/h264dec.h
-  OS/libs/h264_avc/H264DecInternal.h
   OS/libs/h264_avc/parser
   OS/libs/h264_avc/parser/H264Parser.cpp
   OS/libs/h264_avc/parser/H264Parser.h

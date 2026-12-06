@@ -73,6 +73,13 @@ enum GraphicAPI
 	COUNT
 };
 
+enum class H264Backend
+{
+	kIH264 = 0,
+	kVAAPI,
+	COUNT
+};
+
 #if defined(ENABLE_VULKAN)
 constexpr GraphicAPI kDefaultGraphicsAPI = kVulkan;
 #elif defined(ENABLE_METAL)
@@ -439,6 +446,7 @@ struct CemuConfig
 
 	// graphics
 	ConfigValue<GraphicAPI> graphic_api{ kDefaultGraphicsAPI };
+	ConfigValue<H264Backend> h264_backend { H264Backend::kVAAPI };
 	std::array<uint8, 16> legacy_graphic_device_uuid{}; // placeholder option for backwards compatibility with settings from 2.6 and before (renamed to "vkDevice")
 	std::array<uint8, 16> vk_graphic_device_uuid;
 	uint64 mtl_graphic_device_uuid{ 0 };

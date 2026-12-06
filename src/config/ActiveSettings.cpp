@@ -132,6 +132,12 @@ GraphicAPI ActiveSettings::GetGraphicsAPI()
 	return *fallbackAPI;
 }
 
+H264Backend ActiveSettings::GetH264Backend()
+{
+	const auto& config = GetConfig();
+	return config.h264_backend;
+}
+
 float ActiveSettings::GetTVGamma()
 {
 	const auto& config = GetConfig();
