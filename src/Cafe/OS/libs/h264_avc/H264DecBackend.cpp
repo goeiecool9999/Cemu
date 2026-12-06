@@ -12,7 +12,10 @@ namespace H264
 		case H264Backend::kIH264:
 			return new H264DecBackendIH264();
 		case H264Backend::kVAAPI:
-			return new H264DecBackendVAAPI();
+			if (H264DecBackendVAAPI::IsAvailable())
+				return new H264DecBackendVAAPI();
+			cemuLog_log(LogType::Force, "H264: VAAPI is not available. Falling back to the software decoder");
+			return new H264DecBackendIH264();
 		default:
 			return nullptr;
 		}

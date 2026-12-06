@@ -345,6 +345,7 @@ add_library(CemuCafe
   OS/libs/h264_avc/H264DecBackendIH264.h
   OS/libs/h264_avc/H264DecBackendVAAPI.cpp
   OS/libs/h264_avc/H264DecBackendVAAPI.h
+  OS/libs/h264_avc/H264VAAPIDefs.h
   OS/libs/h264_avc/h264dec.h
   OS/libs/h264_avc/parser
   OS/libs/h264_avc/parser/H264Parser.cpp

@@ -26,7 +26,6 @@ void parseNAL_scaling_list4x4(RBSPInputBitstream& rbspStream, h264_scaling_matri
 	}
 	scalingMatrix4x4.isPresent = 1;
 
-	cemu_assert_debug(false); // needs testing
 	sint32 lastScale = 8;
 	sint32 nextScale = 8;
 	for (sint32 j = 0; j < 4 * 4; j++)
@@ -51,7 +50,6 @@ void parseNAL_scaling_list8x8(RBSPInputBitstream& rbspStream, h264_scaling_matri
 	}
 	scalingMatrix8x8.isPresent = 1;
 
-	cemu_assert_debug(false); // needs testing
 	sint32 lastScale = 8;
 	sint32 nextScale = 8;
 	for (sint32 j = 0; j < 8 * 8; j++)
@@ -199,7 +197,7 @@ bool parseNAL_seq_parameter_set_rbsp(h264ParserState_t* h264ParserState, h264Par
 		uint8 overscan_info_present_flag = nalStream.readBit();
 		if (overscan_info_present_flag)
 		{
-			cemu_assert_debug(false);
+			uint8 overscan_appropriate_flag = nalStream.readBit();
 		}
 		uint8 video_signal_type_present_flag = nalStream.readBit();
 		if (video_signal_type_present_flag)
@@ -243,6 +241,7 @@ bool parseNAL_seq_parameter_set_rbsp(h264ParserState_t* h264ParserState, h264Par
 		}
 		uint8 pic_struct_present_flag = nalStream.readBit();
 		uint8 bitstream_restriction_flag = nalStream.readBit();
+		h264ParserState->sps.bitstream_restriction_flag = bitstream_restriction_flag;
 		if (bitstream_restriction_flag)
 		{
 			uint8 motion_vectors_over_pic_boundaries_flag = nalStream.readBit();
@@ -250,8 +249,8 @@ bool parseNAL_seq_parameter_set_rbsp(h264ParserState_t* h264ParserState, h264Par
 			uint32 max_bits_per_mb_denom = nalStream.readUV_E();
 			uint32 log2_max_mv_length_horizontal = nalStream.readUV_E();
 			uint32 log2_max_mv_length_vertical = nalStream.readUV_E();
-			uint32 max_num_reorder_frames = nalStream.readUV_E();
-			uint32 max_dec_frame_buffering = nalStream.readUV_E();
+			h264ParserState->sps.max_num_reorder_frames = nalStream.readUV_E();
+			h264ParserState->sps.max_dec_frame_buffering = nalStream.readUV_E();
 		}
 	}
 	// trailing bits
@@ -375,7 +374,7 @@ void parseNAL_ref_pic_list_modification(const h264State_seq_parameter_set_t& sps
 		uint8 ref_pic_list_modification_flag_l1 = nalStream.readBit();
 		if (ref_pic_list_modification_flag_l1)
 		{
-			cemu_assert_debug(false); // testing required
+			sliceHeader->pic_list_modification1Count = 0;
 			while (true)
 			{
 				if (sliceHeader->pic_list_modification1Count >= 32)
@@ -393,21 +392,16 @@ void parseNAL_ref_pic_list_modification(const h264State_seq_parameter_set_t& sps
 				{
 					sliceHeader->pic_list_modification1Array[sliceHeader->pic_list_modification1Count].long_term_pic_num = nalStream.readUV_E();
 				}
-				else if(modType == 3)
+				else if (modType == 3)
 				{
 					break;
 				}
 				else
 				{
 					cemu_assert_debug(false); // invalid mode
-					break;
+					return;
 				}
-				sliceHeader->pic_list_modification0Count++;
-			}
-			if (sliceHeader->pic_list_modification1Count > 0)
-			{
-				cemuLog_logDebug(LogType::Force, "sliceHeader->pic_list_modification1Count non-zero is not supported");
-				cemu_assert_unimplemented();
+				sliceHeader->pic_list_modification1Count++;
 			}
 		}
 	}
@@ -418,12 +412,8 @@ void parseNAL_dec_ref_pic_marking(const h264State_seq_parameter_set_t& sps, cons
 	sliceHeader->memory_management_control_operation_num = 0;
 	if (sliceHeader->IdrPicFlag)
 	{
-		uint8 no_output_of_prior_pics_flag = nalStream.readBit();
-		if (no_output_of_prior_pics_flag)
-			cemu_assert_debug(false);
-		uint8 long_term_reference_flag = nalStream.readBit();
-		if (long_term_reference_flag)
-			cemu_assert_debug(false);
+		sliceHeader->no_output_of_prior_pics_flag = nalStream.readBit();
+		sliceHeader->long_term_reference_flag = nalStream.readBit();
 
 		sliceHeader->adaptive_ref_pic_marking_mode_flag = 1;
 	}
@@ -467,7 +457,8 @@ void parseNAL_dec_ref_pic_marking(const h264State_seq_parameter_set_t& sps, cons
 
 void parseNAL_pred_weight_table(const h264State_seq_parameter_set_t& sps, const h264State_pic_parameter_set_t& pps, RBSPInputBitstream& nalStream, nal_slice_header_t* sliceHeader)
 {
-	uint8 luma_log2_weight_denom = nalStream.readUV_E();
+	sliceHeader->hasPredWeightTable = 1;
+	sliceHeader->luma_log2_weight_denom = nalStream.readUV_E();
 
 	uint32 ChromaArrayType;
 	if (sps.separate_colour_plane_flag == 0)
@@ -476,54 +467,42 @@ void parseNAL_pred_weight_table(const h264State_seq_parameter_set_t& sps, const 
 		ChromaArrayType = 0;
 
 	if (ChromaArrayType != 0)
-	{
-		uint32 chroma_log2_weight_denom = nalStream.readUV_E();
-	}
+		sliceHeader->chroma_log2_weight_denom = nalStream.readUV_E();
 
-	for (uint32 i = 0; i <= sliceHeader->num_ref_idx_l0_active_minus1; i++)
+	sint32 numLists = sliceHeader->slice_type.isSliceTypeB() ? 2 : 1;
+	for (sint32 list = 0; list < numLists; list++)
 	{
-		uint8 luma_weight_l0_flag = nalStream.readBit();
-		if (luma_weight_l0_flag) 
+		uint32 numRefs = (list == 0 ? sliceHeader->num_ref_idx_l0_active_minus1 : sliceHeader->num_ref_idx_l1_active_minus1) + 1;
+		if (numRefs > 32)
 		{
-			uint32 luma_weight_l0 = nalStream.readSV_E();
-			uint32 luma_offset_l0 = nalStream.readSV_E();
+			cemu_assert_debug(false);
+			return;
 		}
-		if (ChromaArrayType != 0)
+		for (uint32 i = 0; i < numRefs; i++)
 		{
-			uint8 chroma_weight_l0_flag = nalStream.readBit();
-			if (chroma_weight_l0_flag)
+			auto& pw = sliceHeader->predWeight[list][i];
+			pw.lumaWeight = 1 << sliceHeader->luma_log2_weight_denom;
+			pw.lumaOffset = 0;
+			pw.chromaWeight[0] = pw.chromaWeight[1] = 1 << sliceHeader->chroma_log2_weight_denom;
+			pw.chromaOffset[0] = pw.chromaOffset[1] = 0;
+
+			pw.lumaWeightFlag = nalStream.readBit();
+			if (pw.lumaWeightFlag)
 			{
-				for (sint32 j = 0; j < 2; j++)
-				{
-					uint32 chroma_weight_l0 = nalStream.readSV_E();
-					uint32 chroma_offset_l0 = nalStream.readSV_E();
-				}
-			}
-		}
-	}
-	if (sliceHeader->slice_type.isSliceTypeB())
-	{
-		for (uint32 i = 0; i <= sliceHeader->num_ref_idx_l1_active_minus1; i++)
-		{
-			uint8 luma_weight_l1_flag = nalStream.readBit();
-			if (luma_weight_l1_flag)
-			{
-				cemu_assert_debug(false);
-				//luma_weight_l1[i]
-				//luma_offset_l1[i]
+				pw.lumaWeight = nalStream.readSV_E();
+				pw.lumaOffset = nalStream.readSV_E();
 			}
 			if (ChromaArrayType != 0)
 			{
-				cemu_assert_debug(false);
-				//chroma_weight_l1_flag
-				//if (chroma_weight_l1_flag)
-				//{
-				//	for (j = 0; j < 2; j++)
-				//	{
-				//		chroma_weight_l1[i][j]
-				//			chroma_offset_l1[i][j]
-				//	}
-				//}
+				pw.chromaWeightFlag = nalStream.readBit();
+				if (pw.chromaWeightFlag)
+				{
+					for (sint32 j = 0; j < 2; j++)
+					{
+						pw.chromaWeight[j] = nalStream.readSV_E();
+						pw.chromaOffset[j] = nalStream.readSV_E();
+					}
+				}
 			}
 		}
 	}
@@ -621,11 +600,11 @@ void parseNAL_slice_header(const h264State_seq_parameter_set_t& sps, const h264S
 
 	if (pps.entropy_coding_mode_flag && !sliceHeader->slice_type.isSliceTypeI() && !sliceHeader->slice_type.isSliceTypeSI())
 	{
-		uint32 cabac_init_idc = nalStream.readUV_E();
-		cemu_assert_debug(cabac_init_idc <= 2); // invalid value
+		sliceHeader->cabac_init_idc = nalStream.readUV_E();
+		cemu_assert_debug(sliceHeader->cabac_init_idc <= 2); // invalid value
 	}
 
-	sint32 slice_qp_delta = nalStream.readSV_E();
+	sliceHeader->slice_qp_delta = nalStream.readSV_E();
 	if (sliceHeader->slice_type.isSliceTypeSP() || sliceHeader->slice_type.isSliceTypeSI())
 	{
 		if (sliceHeader->slice_type.isSliceTypeSP())
@@ -637,17 +616,18 @@ void parseNAL_slice_header(const h264State_seq_parameter_set_t& sps, const h264S
 
 	if (pps.deblocking_filter_control_present_flag)
 	{
-		uint32 disable_deblocking_filter_idc = nalStream.readUV_E();
-		if (disable_deblocking_filter_idc != 1)
+		sliceHeader->disable_deblocking_filter_idc = nalStream.readUV_E();
+		if (sliceHeader->disable_deblocking_filter_idc != 1)
 		{
-			sint32 slice_alpha_c0_offset_div2 = nalStream.readSV_E();
-			sint32 slice_beta_offset_div2 = nalStream.readSV_E();
+			sliceHeader->slice_alpha_c0_offset_div2 = nalStream.readSV_E();
+			sliceHeader->slice_beta_offset_div2 = nalStream.readSV_E();
 		}
 	}
 	if (pps.num_slice_groups_minus1 > 0 && pps.slice_group_map_type >= 3 && pps.slice_group_map_type <= 5)
 	{
 		cemu_assert_debug(false); // todo
 	}
+	sliceHeader->sliceDataBitOffset = nalStream.getUnescapedBitPosition();
 }
 
 void _calculateFrameOrder(h264ParserState_t* h264ParserState, const h264State_seq_parameter_set_t& sps, const h264State_pic_parameter_set_t& pps, nal_slice_header_t* sliceHeader)
@@ -692,9 +672,14 @@ void _calculateFrameOrder(h264ParserState_t* h264ParserState, const h264State_se
 			cemu_assert(false);
 
 		sliceHeader->calculated.TopFieldOrderCnt = TopFieldOrderCnt;
+		sliceHeader->calculated.BottomFieldOrderCnt = TopFieldOrderCnt + sliceHeader->delta_pic_order_cnt_bottom;
 
-		h264ParserState->picture_order.prevPicOrderCntMsb = PicOrderCntMsb;
-		h264ParserState->picture_order.prevPicOrderCntLsb = sliceHeader->pic_order_cnt_lsb;
+		// prevPicOrderCntMsb/Lsb refer to the previous reference picture
+		if (sliceHeader->nal_ref_idc != 0)
+		{
+			h264ParserState->picture_order.prevPicOrderCntMsb = PicOrderCntMsb;
+			h264ParserState->picture_order.prevPicOrderCntLsb = sliceHeader->pic_order_cnt_lsb;
+		}
 	}
 	else if (sps.pic_order_cnt_type == 2)
 	{
@@ -746,6 +731,7 @@ void _calculateFrameOrder(h264ParserState_t* h264ParserState, const h264State_se
 		}
 
 		sliceHeader->calculated.TopFieldOrderCnt = TopFieldOrderCnt;
+		sliceHeader->calculated.BottomFieldOrderCnt = BottomFieldOrderCnt;
 
 		h264ParserState->picture_order.prevFrameNum = sliceHeader->frame_num;
 		h264ParserState->picture_order.prevFrameNumOffset = FrameNumOffset;
@@ -759,7 +745,8 @@ void _calculateFrameOrder(h264ParserState_t* h264ParserState, const h264State_se
 void parseNAL_slice_layer_without_partitioning_rbsp(h264ParserState_t* h264ParserState, h264ParserOutput_t* output, sint32 streamSubOffset, sint32 streamSubLength, RBSPInputBitstream& nalStream, uint8 nal_ref_idc, uint8 nal_unit_type)
 {
 	nal_slice_t slice = {};
-	cemu_assert_debug(h264ParserState->hasPPS && h264ParserState->hasSPS);
+	if (!h264ParserState->hasPPS || !h264ParserState->hasSPS)
+		return; // can't parse slices without parameter sets
 	parseNAL_slice_header(h264ParserState->sps, h264ParserState->pps, nalStream, nal_unit_type, nal_ref_idc, &slice.slice_header);
 	_calculateFrameOrder(h264ParserState, h264ParserState->sps, h264ParserState->pps, &slice.slice_header);
 	if (output->sliceCount >= output->sliceInfo.size())
@@ -961,7 +948,7 @@ sint32 h264GetUnitLength(h264ParserState_t* h264ParserState, uint8* data, uint32
 	return -1;
 }
 
-static const unsigned char h264_default_4x4_Intra[16] =
+const unsigned char h264_default_4x4_Intra[16] =
 {
 	6, 13, 13, 20,
 	20, 20, 28, 28,
@@ -969,7 +956,7 @@ static const unsigned char h264_default_4x4_Intra[16] =
 	32, 37, 37, 42
 };
 
-static const unsigned char h264_default_4x4_Inter[16] =
+const unsigned char h264_default_4x4_Inter[16] =
 {
 	10, 14, 14, 20,
 	20, 20, 24, 24,
@@ -977,7 +964,7 @@ static const unsigned char h264_default_4x4_Inter[16] =
 	27, 30, 30, 34
 };
 
-static const unsigned char h264_default_8x8_Intra[64] =
+const unsigned char h264_default_8x8_Intra[64] =
 {
 	6, 10, 10, 13, 11, 13, 16, 16,
 	16, 16, 18, 18, 18, 18, 18, 23,
@@ -989,7 +976,7 @@ static const unsigned char h264_default_8x8_Intra[64] =
 	36, 36, 38, 38, 38, 40, 40, 42
 };
 
-static const unsigned char h264_default_8x8_Inter[64] =
+const unsigned char h264_default_8x8_Inter[64] =
 {
 	9, 13, 13, 15, 13, 15, 17, 17,
 	17, 17, 19, 19, 19, 19, 19, 21,

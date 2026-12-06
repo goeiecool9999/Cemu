@@ -149,6 +149,11 @@ public:
 		return readIndex >= streamLength;
 	}
 
+	// number of bits consumed so far, not counting emulation prevention bytes
+	uint32 getUnescapedBitPosition() const
+	{
+		return m_unescapedByteCount * 8 + bitIndex;
+	}
 
 	uint8* getBasePtr()
 	{
@@ -168,6 +173,7 @@ private:
 
 	void _nextRBSPByte()
 	{
+		m_unescapedByteCount++;
 		readIndex += sizeof(uint8);
 		if (readIndex >= 2 && streamPtr[readIndex - 2] == 0x00 && streamPtr[readIndex - 1] == 0x00 && streamPtr[readIndex] == 0x03 && m_removeEmulationByte)
 		{
@@ -185,6 +191,7 @@ private:
 	uint8* streamPtr;
 	uint32 streamLength;
 	uint32 readIndex{};
+	uint32 m_unescapedByteCount{};
 	uint8  currentRBSPByte{};
 	sint32 bitIndex{};
 	bool errorFlag{};
@@ -373,6 +380,10 @@ struct h264State_seq_parameter_set_t
 	uint32 frame_crop_top_offset;
 	uint32 frame_crop_bottom_offset;
 
+	uint8 bitstream_restriction_flag;
+	uint32 max_num_reorder_frames;
+	uint32 max_dec_frame_buffering;
+
 	uint32 getMaxFrameNum() const
 	{
 		return 1<<(log2_max_frame_num_minus4+4);
@@ -425,21 +436,17 @@ typedef struct
 	uint32 num_ref_idx_l1_active_minus1;
 
 	// ref_pic_list_modification_flag_l0
-	struct  
+	struct pic_list_modification_t
 	{
 		uint8 type;
 		uint32 abs_diff_pic_num_minus1;
 		uint32 long_term_pic_num;
-	}pic_list_modification0Array[32];
+	};
+	pic_list_modification_t pic_list_modification0Array[32];
 	sint32 pic_list_modification0Count;
 
 	// ref_pic_list_modification_flag_l1
-	struct  
-	{
-		uint8 type;
-		uint32 abs_diff_pic_num_minus1;
-		uint32 long_term_pic_num;
-	}pic_list_modification1Array[32];
+	pic_list_modification_t pic_list_modification1Array[32];
 	sint32 pic_list_modification1Count;
 
 	// memory_management_control_operation
@@ -454,6 +461,8 @@ typedef struct
 		MEMOP_MAKE_CURRENT_LONG_TERM_REF = 6
 	};
 
+	uint8 no_output_of_prior_pics_flag;
+	uint8 long_term_reference_flag;
 	uint8 adaptive_ref_pic_marking_mode_flag;
 	struct  
 	{
@@ -465,12 +474,36 @@ typedef struct
 	}memory_management_control_operation[16];
 	sint32 memory_management_control_operation_num;
 
+	// prediction weight table (weights are set to their defaults if not explicitly signaled)
+	uint8 hasPredWeightTable;
+	uint8 luma_log2_weight_denom;
+	uint8 chroma_log2_weight_denom;
+	struct
+	{
+		uint8 lumaWeightFlag;
+		sint32 lumaWeight;
+		sint32 lumaOffset;
+		uint8 chromaWeightFlag;
+		sint32 chromaWeight[2];
+		sint32 chromaOffset[2];
+	}predWeight[2][32]; // [list][refIdx]
+
+	uint32 cabac_init_idc;
+	sint32 slice_qp_delta;
+	uint32 disable_deblocking_filter_idc;
+	sint32 slice_alpha_c0_offset_div2;
+	sint32 slice_beta_offset_div2;
+
+	// position of the first bit of slice_data(), relative to the start of the NAL unit (including the header byte) and not counting emulation prevention bytes
+	uint32 sliceDataBitOffset;
+
 	// derived values
 	uint8 IdrPicFlag;
 
 	struct  
 	{
 		uint32 TopFieldOrderCnt;
+		uint32 BottomFieldOrderCnt;
 	}calculated;
 }nal_slice_header_t;
 
@@ -515,6 +548,12 @@ void h264Parse(h264ParserState_t* h264ParserState, h264ParserOutput_t* output, u
 sint32 h264GetUnitLength(h264ParserState_t* h264ParserState, uint8* data, uint32 length);
 
 bool h264Parser_ParseSPS(uint8* data, uint32 length, h264State_seq_parameter_set_t& sps);
+
+// default scaling lists (in bitstream/zig-zag order)
+extern const unsigned char h264_default_4x4_Intra[16];
+extern const unsigned char h264_default_4x4_Inter[16];
+extern const unsigned char h264_default_8x8_Intra[64];
+extern const unsigned char h264_default_8x8_Inter[64];
 
 void h264Parser_getScalingMatrix4x4(h264State_seq_parameter_set_t* sps, h264State_pic_parameter_set_t* pps, nal_slice_header_t* sliceHeader, sint32 index, uint8* matrix4x4);
 void h264Parser_getScalingMatrix8x8(h264State_seq_parameter_set_t* sps, h264State_pic_parameter_set_t* pps, nal_slice_header_t* sliceHeader, sint32 index, uint8* matrix8x8);
