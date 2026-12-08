@@ -1308,11 +1308,10 @@ void VulkanRenderer::draw_setRenderPass()
 
 	if (!overridePassReuse && m_state.activeRenderpassFBO == fboVk)
 	{
-		bool canReusePass = true;
-		if (feedbackLoopHandlesSelfDependency)
+		// pending writes to sampled images (other than the feedback loop itself) need a barrier outside the render pass
+		bool canReusePass = !(m_state.descriptorSetsChanged && sync_isInputTexturesSyncRequired());
+		if (canReusePass && feedbackLoopHandlesSelfDependency)
 			sync_inputTexturesChanged(true); // barriers inside the pass are only allowed because of the feedback loop
-		else if (m_state.descriptorSetsChanged && sync_isInputTexturesSyncRequired())
-			canReusePass = false; // barriers cannot be placed inside a render pass, so it has to be restarted
 		if (canReusePass)
 		{
 			if (UseAttachmentFeedbackLoop() && currentSelfDependencyInfo.GetAspectMask() != m_state.feedbackLoopImageAspect)
