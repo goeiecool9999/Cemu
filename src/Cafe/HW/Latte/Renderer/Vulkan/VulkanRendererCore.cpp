@@ -15,6 +15,7 @@
 #include "imgui/imgui_impl_vulkan.h"
 #include "Cafe/GameProfile/GameProfile.h"
 #include "util/helpers/helpers.h"
+#include <boost/container/small_vector.hpp>
 
 extern bool hasValidFramebufferAttached;
 
@@ -1100,58 +1101,129 @@ void VulkanRenderer::sync_inputTexturesChanged(bool withinFeedbackLoopRenderPass
 
 		performanceMonitor.vk.numDrawBarriersPerFrame.increment();
 
+		// the memory barrier above covers all images
+		auto markFlushed = [this](LatteTextureViewVk* view) { view->GetBaseImage()->m_vkFlushIndex = m_state.currentFlushIndex; };
+		if (m_state.activeFBO)
+		{
+			for (auto& tex : m_state.activeFBO->GetTextures())
+				((LatteTextureVk*)tex)->m_vkFlushIndex = m_state.currentFlushIndex;
+		}
+		if (m_state.activeVertexDS)
+			m_state.activeVertexDS->ForEachView(markFlushed);
+		if (m_state.activeGeometryDS)
+			m_state.activeGeometryDS->ForEachView(markFlushed);
+		if (m_state.activePixelDS)
+			m_state.activePixelDS->ForEachView(markFlushed);
+
 		m_state.currentFlushIndex++;
 	}
 }
 
+void VulkanRenderer::sync_performFlushBarrier(CachedFBOVk* fboVk)
+{
+	boost::container::small_vector<VkImageMemoryBarrier, 32> imageMemBarriers;
+
+	auto addImgMemBarrierForTexView = [&](LatteTextureViewVk* view) {
+		LatteTextureVk* baseTex = view->GetBaseImage();
+		VkImageMemoryBarrier& barrier = imageMemBarriers.emplace_back();
+		barrier = {};
+		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		barrier.image = baseTex->GetImageObj()->m_image;
+		barrier.subresourceRange = {baseTex->GetImageAspect(), (uint32)view->firstMip, (uint32)view->numMip, (uint32)view->firstSlice, (uint32)view->numSlice};
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+		barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+		barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		barrier.dstAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		barrier.dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+		baseTex->m_vkFlushIndex = m_state.currentFlushIndex;
+	};
+
+	for (auto& i : fboVk->colorBuffer)
+	{
+		if (i.texture)
+			addImgMemBarrierForTexView(static_cast<LatteTextureViewVk*>(i.texture));
+	}
+	if (fboVk->depthBuffer.texture)
+		addImgMemBarrierForTexView(static_cast<LatteTextureViewVk*>(fboVk->depthBuffer.texture));
+
+	if (m_state.activeVertexDS)
+		m_state.activeVertexDS->ForEachView(addImgMemBarrierForTexView);
+	if (m_state.activeGeometryDS)
+		m_state.activeGeometryDS->ForEachView(addImgMemBarrierForTexView);
+	if (m_state.activePixelDS)
+		m_state.activePixelDS->ForEachView(addImgMemBarrierForTexView);
+
+	VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	stages |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	stages |= m_graphicsShaderStageMask;
+
+	vkCmdPipelineBarrier(m_state.currentCommandBuffer, stages, stages, 0, 0, nullptr, 0, nullptr, (uint32)imageMemBarriers.size(), imageMemBarriers.data());
+
+	performanceMonitor.vk.numDrawBarriersPerFrame.increment();
+
+	m_state.currentFlushIndex++;
+}
+
+// Returns true if any image sampled by the active descriptor sets has pending writes that were not yet made visible. Also marks the images as read.
+bool VulkanRenderer::sync_isInputTexturesSyncRequired()
+{
+	bool required = false;
+	auto checkSync = [&](LatteTextureViewVk* texViewVk) {
+		LatteTextureVk* texVk = texViewVk->GetBaseImage();
+		texVk->m_vkFlushIndex_read = m_state.currentFlushIndex;
+		if (texVk->m_vkFlushIndex < texVk->m_vkFlushIndex_write)
+			required = true;
+	};
+	if (m_state.activeVertexDS)
+		m_state.activeVertexDS->ForEachView(checkSync);
+	if (m_state.activeGeometryDS)
+		m_state.activeGeometryDS->ForEachView(checkSync);
+	if (m_state.activePixelDS)
+		m_state.activePixelDS->ForEachView(checkSync);
+	return required;
+}
+
 void VulkanRenderer::sync_RenderPassLoadTextures(CachedFBOVk* fboVk)
 {
-	bool readFlushRequired = false;
-	// always called after draw_inputTexturesChanged()
+	bool flushRequired = false;
+
+	auto checkImageSyncHazard = [&](LatteTextureVk* texVk, bool isWrite) {
+		// RAW / WAW
+		if (texVk->m_vkFlushIndex < texVk->m_vkFlushIndex_write)
+			flushRequired = true;
+		// WAR
+		if (isWrite && texVk->m_vkFlushIndex < texVk->m_vkFlushIndex_read)
+			flushRequired = true;
+	};
+
 	for (auto& tex : fboVk->GetTextures())
-	{
-		LatteTextureVk* texVk = (LatteTextureVk*)tex;
-		// write-before-write
-		if (texVk->m_vkFlushIndex_write == m_state.currentFlushIndex)
-			readFlushRequired = true;
+		checkImageSyncHazard((LatteTextureVk*)tex, true);
 
+	auto checkViewSync = [&](LatteTextureViewVk* view) { checkImageSyncHazard(view->GetBaseImage(), false); };
+	if (m_state.activeVertexDS)
+		m_state.activeVertexDS->ForEachView(checkViewSync);
+	if (m_state.activeGeometryDS)
+		m_state.activeGeometryDS->ForEachView(checkViewSync);
+	if (m_state.activePixelDS)
+		m_state.activePixelDS->ForEachView(checkViewSync);
 
-		texVk->m_vkFlushIndex_write = m_state.currentFlushIndex;
-		// todo - also check for write-before-write ?
-		if (texVk->m_vkFlushIndex_read == m_state.currentFlushIndex)
-			readFlushRequired = true;
-	}
-	// barrier here
-	if (readFlushRequired)
-	{
-		VkMemoryBarrier memoryBarrier{};
-		memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-		memoryBarrier.srcAccessMask = 0;
-		memoryBarrier.dstAccessMask = 0;
+	if (flushRequired)
+		sync_performFlushBarrier(fboVk);
 
-		VkPipelineStageFlags srcStage = 0;
-		VkPipelineStageFlags dstStage = 0;
+	for (auto& tex : fboVk->GetTextures())
+		((LatteTextureVk*)tex)->m_vkFlushIndex_read = m_state.currentFlushIndex;
 
-		// src
-		srcStage |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-		memoryBarrier.srcAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-
-		srcStage |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-		memoryBarrier.srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-
-		// dst
-		dstStage |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | m_graphicsShaderStageMask;
-		memoryBarrier.dstAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
-
-		dstStage |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | m_graphicsShaderStageMask;
-		memoryBarrier.dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
-
-		vkCmdPipelineBarrier(m_state.currentCommandBuffer, srcStage, dstStage, 0, 1, &memoryBarrier, 0, nullptr, 0, nullptr);
-
-		performanceMonitor.vk.numDrawBarriersPerFrame.increment();
-
-		m_state.currentFlushIndex++;
-	}
+	auto updateViewSync = [&](LatteTextureViewVk* view) { view->GetBaseImage()->m_vkFlushIndex_read = m_state.currentFlushIndex; };
+	if (m_state.activeVertexDS)
+		m_state.activeVertexDS->ForEachView(updateViewSync);
+	if (m_state.activeGeometryDS)
+		m_state.activeGeometryDS->ForEachView(updateViewSync);
+	if (m_state.activePixelDS)
+		m_state.activePixelDS->ForEachView(updateViewSync);
 }
 
 void VulkanRenderer::sync_RenderPassStoreTextures(CachedFBOVk* fboVk)
@@ -1236,18 +1308,22 @@ void VulkanRenderer::draw_setRenderPass()
 
 	if (!overridePassReuse && m_state.activeRenderpassFBO == fboVk)
 	{
-		if (m_state.descriptorSetsChanged || feedbackLoopHandlesSelfDependency)
-			sync_inputTexturesChanged(feedbackLoopHandlesSelfDependency);
-		if (UseAttachmentFeedbackLoop() && currentSelfDependencyInfo.GetAspectMask() != m_state.feedbackLoopImageAspect)
+		bool canReusePass = true;
+		if (feedbackLoopHandlesSelfDependency)
+			sync_inputTexturesChanged(true); // barriers inside the pass are only allowed because of the feedback loop
+		else if (m_state.descriptorSetsChanged && sync_isInputTexturesSyncRequired())
+			canReusePass = false; // barriers cannot be placed inside a render pass, so it has to be restarted
+		if (canReusePass)
 		{
-			m_state.feedbackLoopImageAspect = currentSelfDependencyInfo.GetAspectMask();
-			vkCmdSetAttachmentFeedbackLoopEnableEXT(m_state.currentCommandBuffer, currentSelfDependencyInfo.GetAspectMask());
+			if (UseAttachmentFeedbackLoop() && currentSelfDependencyInfo.GetAspectMask() != m_state.feedbackLoopImageAspect)
+			{
+				m_state.feedbackLoopImageAspect = currentSelfDependencyInfo.GetAspectMask();
+				vkCmdSetAttachmentFeedbackLoopEnableEXT(m_state.currentCommandBuffer, currentSelfDependencyInfo.GetAspectMask());
+			}
+			return;
 		}
-		return;
 	}
 	draw_endRenderPass();
-	if (m_state.descriptorSetsChanged)
-		sync_inputTexturesChanged();
 
 	sync_RenderPassLoadTextures(fboVk);
 

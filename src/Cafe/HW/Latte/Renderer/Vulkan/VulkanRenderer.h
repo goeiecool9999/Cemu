@@ -26,6 +26,8 @@ struct VkDescriptorSetInfo
 {
 	VKRObjectDescriptorSet* m_vkObjDescriptorSet{};
 
+	void ForEachView(const std::function<void(LatteTextureViewVk*)>& fun);
+
 	~VkDescriptorSetInfo();
 
 	std::vector<LatteTextureViewVk*> list_referencedViews;
@@ -419,7 +421,7 @@ private:
 		}
 
 		// invalidation / flushing
-		uint64 currentFlushIndex{0};
+		uint64 currentFlushIndex{1};
 		bool colorBufferSyncPending{false}; // guest color-buffer sync since the previous draw; survives command-buffer resets
 		bool requestFlush{ false }; // flush after every draw operation. The renderpass dependencies dont handle dependencies across multiple drawcalls inside a single renderpass
 
@@ -562,6 +564,8 @@ private:
 
 	// draw synchronization helper
 	void sync_inputTexturesChanged(bool withinFeedbackLoopRenderPass = false);
+	void sync_performFlushBarrier(CachedFBOVk* fboVk);
+	bool sync_isInputTexturesSyncRequired();
 	void sync_RenderPassLoadTextures(CachedFBOVk* fboVk);
 	void sync_RenderPassStoreTextures(CachedFBOVk* fboVk);
 
