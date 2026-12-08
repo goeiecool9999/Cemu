@@ -1056,12 +1056,7 @@ void VulkanRenderer::sync_inputTexturesChanged(bool withinFeedbackLoopRenderPass
 	// barrier here
 	if (writeFlushRequired)
 	{
-		// Continued draws with unchanged descriptors in the same renderpass only introduce feedback hazards.
-		// Relax color feedback without a guest sync, but keep the read indices above updated for later passes.
-		if (withinFeedbackLoopRenderPass && !m_state.descriptorSetsChanged && !m_state.colorBufferSyncPending
-			&& m_state.m_curRenderpassSelfDependencyInfo.GetAspectMask() == VK_IMAGE_ASPECT_COLOR_BIT)
-			return;
-
+		// Even with unchanged descriptors, a draw that samples its own attachment reads the previous draw's writes, so the barrier is required
 		VkMemoryBarrier memoryBarrier{};
 		memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
 		memoryBarrier.srcAccessMask = 0;
