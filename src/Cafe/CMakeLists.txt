@@ -343,8 +343,8 @@ add_library(CemuCafe
   OS/libs/h264_avc/H264DecBackendThreaded.h
   OS/libs/h264_avc/H264DecBackendIH264.cpp
   OS/libs/h264_avc/H264DecBackendIH264.h
-  OS/libs/h264_avc/H264DecBackendVAAPI.cpp
-  OS/libs/h264_avc/H264DecBackendVAAPI.h
+  OS/libs/h264_avc/H264DecBackendFFmpeg.cpp
+  OS/libs/h264_avc/H264DecBackendFFmpeg.h
   OS/libs/h264_avc/h264dec.h
   OS/libs/h264_avc/parser
   OS/libs/h264_avc/parser/H264Parser.cpp
@@ -643,6 +643,16 @@ if (ENABLE_LIBUSB)
 endif()
 
 target_include_directories(CemuCafe PUBLIC "../")
+
+# FFmpeg is only used for its headers. The libraries are loaded at runtime (see H264DecBackendFFmpeg.cpp)
+find_path(FFMPEG_INCLUDE_DIR libavcodec/avcodec.h)
+if(FFMPEG_INCLUDE_DIR AND EXISTS "${FFMPEG_INCLUDE_DIR}/libavutil/hwcontext.h")
+	message(STATUS "FFmpeg headers found, enabling FFmpeg H264 backend: ${FFMPEG_INCLUDE_DIR}")
+	target_include_directories(CemuCafe PRIVATE "${FFMPEG_INCLUDE_DIR}")
+	target_compile_definitions(CemuCafe PRIVATE HAS_FFMPEG=1)
+else()
+	message(STATUS "FFmpeg headers not found, the FFmpeg H264 backend will be unavailable")
+endif()
 
 if (glslang_VERSION VERSION_LESS "15.0.0")
 	set(glslang_target "glslang::SPIRV")
